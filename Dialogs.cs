@@ -29,6 +29,16 @@ namespace CondorPreFlight
             return l;
         }
 
+        // Closes a box that has been left open, because the button does not answer while it is.
+        public static void AutoCancel(Form f, int seconds)
+        {
+            Timer t = new Timer();
+            t.Interval = seconds * 1000;
+            t.Tick += delegate { t.Stop(); if (!f.IsDisposed && f.Visible) f.DialogResult = DialogResult.Cancel; };
+            f.Shown += delegate { t.Start(); };
+            f.FormClosed += delegate { t.Stop(); t.Dispose(); };
+        }
+
         public static void Prepare(Form f, string title, Rectangle area, double wFrac, double hFrac)
         {
             f.Text = title;
@@ -51,6 +61,7 @@ namespace CondorPreFlight
         public PinDialog(string title, Rectangle area)
         {
             Ui.Prepare(this, title, area, 0.45, 0.62);
+            Ui.AutoCancel(this, 60);
             float px = area.Height / 22f;
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill; t.Padding = new Padding(8);
@@ -105,6 +116,7 @@ namespace CondorPreFlight
         public LayoutDialog(ScreenLayout current, Rectangle area)
         {
             Ui.Prepare(this, "Screen layout", area, 1.15, 0.78);
+            Ui.AutoCancel(this, 600);
             float px = area.Height / 26f;
             LoadLayout(current);
 

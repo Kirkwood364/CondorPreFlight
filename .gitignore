@@ -2,3 +2,5 @@ CondorPreFlight.exe
 CondorPreFlight.ini
 Backups/
 CondorPreFlight-report.txt
+CondorPreFlight-log.txt
+CondorPreFlight-log.txt.old

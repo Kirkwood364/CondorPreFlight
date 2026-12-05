@@ -56,6 +56,16 @@ namespace CondorPreFlight
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT { public int X, Y; }
+        [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT p);
+        [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
+        [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hWnd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder s, int max);
+
+        private const int WM_MOUSEACTIVATE = 0x0021, WM_POINTERUPDATE = 0x0245, WM_POINTERDOWN = 0x0246, WM_POINTERUP = 0x0247, WM_POINTERACTIVATE = 0x024B;
+        private DateTime lastTap = DateTime.MinValue;
+        private string lastCover = "";
 
         public MainForm()
         {
@@ -91,14 +101,14 @@ namespace CondorPreFlight
             Place();
 
             // Other always-on-top windows (the instruments) can slip above us; climb back up.
-            topTimer.Interval = 2000;
-            topTimer.Tick += delegate { Raise(); };
+            topTimer.Interval = 1000;
+            topTimer.Tick += delegate { Raise(); CheckCovered(); };
             topTimer.Start();
             frontTimer.Interval = 500;
             frontTimer.Tick += delegate { FrontTick(); };
             SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
             FormClosed += delegate { SystemEvents.DisplaySettingsChanged -= OnDisplayChanged; };
-            Shown += delegate { FirstRunPaths(); CheckScreens(true); Place(); MaybeAutoStart(); };
+            Shown += delegate { Log.Write("Panel started"); StartWatchdog(); FirstRunPaths(); CheckScreens(true); Place(); MaybeAutoStart(); };
         }
 
         // Never take the keyboard away from Condor when touched, and stay out of Alt+Tab.
@@ -110,7 +120,92 @@ namespace CondorPreFlight
 
         private void Raise()
         {
-            if (IsHandleCreated && Visible) SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+            if (!IsHandleCreated) return;
+            if (Visible) SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+            // While one of our boxes (PIN pad, layout) is open the button is switched off,
+            // so that box must never end up hidden behind Condor.
+            Form[] open = new Form[Application.OpenForms.Count];
+            ((System.Collections.ICollection)Application.OpenForms).CopyTo(open, 0);
+            foreach (Form f in open)
+                if (f != this && f.Modal && f.Visible && f.IsHandleCreated)
+                    SetWindowPos(f.Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002);
+        }
+
+        // Records in the log when something sits over the button or it is switched off,
+        // which is what makes taps go unanswered.
+        private void CheckCovered()
+        {
+            try
+            {
+                if (!IsHandleCreated || !Visible) return;
+                string now = "";
+                if (!IsWindowEnabled(Handle)) now = "button switched off because a box is open";
+                else
+                {
+                    Rectangle ic = RectangleToScreen(IconRect());
+                    POINT pt; pt.X = ic.X + ic.Width / 2; pt.Y = ic.Y + ic.Height / 2;
+                    IntPtr h = WindowFromPoint(pt);
+                    IntPtr root = h == IntPtr.Zero ? IntPtr.Zero : GetAncestor(h, 2);
+                    if (root != Handle)
+                    {
+                        uint pid; GetWindowThreadProcessId(root, out pid);
+                        string proc = "?";
+                        try { proc = Process.GetProcessById((int)pid).ProcessName; } catch { }
+                        System.Text.StringBuilder cls = new System.Text.StringBuilder(128);
+                        GetClassName(root, cls, cls.Capacity);
+                        now = "button covered by " + proc + " (" + cls + ")";
+                    }
+                }
+                if (now != lastCover) Log.Write(now.Length > 0 ? now : "button clear again");
+                lastCover = now;
+            }
+            catch { }
+        }
+
+        // A second thread checks the panel answers within a few seconds, and logs when it does not.
+        private void StartWatchdog()
+        {
+            System.Threading.Thread t = new System.Threading.Thread(delegate()
+            {
+                while (true)
+                {
+                    System.Threading.Thread.Sleep(1000);
+                    if (IsDisposed) return;
+                    if (!IsHandleCreated) continue;
+                    DateTime sent = DateTime.Now;
+                    IAsyncResult r;
+                    try { r = BeginInvoke((MethodInvoker)delegate { }); } catch { return; }
+                    if (r.AsyncWaitHandle.WaitOne(3000)) continue;
+                    Log.Write("panel busy and not answering taps");
+                    r.AsyncWaitHandle.WaitOne();
+                    Log.Write("panel answering again after " + (DateTime.Now - sent).TotalSeconds.ToString("0.0") + " s");
+                }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        // Touch screens: take the touch itself rather than waiting for Windows to turn it
+        // into a mouse click, which it does not always do (for example while Condor holds
+        // the mouse). Handling it here also stops Windows sending a second, mouse copy.
+        protected override void WndProc(ref Message m)
+        {
+            switch (m.Msg)
+            {
+                case WM_MOUSEACTIVATE: m.Result = (IntPtr)3; return;      // MA_NOACTIVATE
+                case WM_POINTERACTIVATE: m.Result = (IntPtr)3; return;    // PA_NOACTIVATE
+                case WM_POINTERDOWN:
+                    int lp = unchecked((int)(long)m.LParam);
+                    Point p = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
+                    Tapped(p, "touch");
+                    m.Result = IntPtr.Zero;
+                    return;
+                case WM_POINTERUPDATE:
+                case WM_POINTERUP:
+                    m.Result = IntPtr.Zero;
+                    return;
+            }
+            base.WndProc(ref m);
         }
 
         private void OnDisplayChanged(object sender, EventArgs e)
@@ -189,18 +284,25 @@ namespace CondorPreFlight
             }
         }
 
-        protected override void OnMouseDown(MouseEventArgs e)
+        protected override void OnMouseDown(MouseEventArgs e) { Tapped(e.Location, "mouse"); }
+
+        private void Tapped(Point at, string how)
         {
-            if (IconRect().Contains(e.Location))
+            // Quick repeat taps (or a touch arriving twice) used to open and shut the menu
+            // straight away, which looks like no response. One action per 0.4 seconds.
+            if ((DateTime.Now - lastTap).TotalMilliseconds < 400) return;
+            lastTap = DateTime.Now;
+            if (IconRect().Contains(at))
             {
                 expanded = !expanded;
+                Log.Write(how + ": button, menu " + (expanded ? "opened" : "closed"));
                 if (!expanded) { statusText = ""; items = mainItems; }   // admin locks again when tucked away
                 Place();
                 return;
             }
             if (!expanded) return;
             for (int i = 0; i < items.Count; i++)
-                if (ItemRect(i).Contains(e.Location)) { items[i].Action(); return; }
+                if (ItemRect(i).Contains(at)) { Log.Write(how + ": " + items[i].Label.Replace("\n", " ")); items[i].Action(); return; }
         }
 
         // Shows a message and opens the menu so it can be read.
@@ -309,6 +411,9 @@ namespace CondorPreFlight
                     foreach (string f in Directory.GetFiles(Path.GetDirectoryName(fciExe), "*.ini"))
                         sb.AppendLine("    " + Path.GetFileName(f) + "  Monitor=" + IniFile.Load(f).Get("Window", "Monitor", "-"));
                 }
+                sb.AppendLine();
+                sb.AppendLine("RECENT LOG");
+                foreach (string line in Log.Tail(40)) sb.AppendLine("  " + line);
                 string path = Path.Combine(Settings.BaseDir, "CondorPreFlight-report.txt");
                 File.WriteAllText(path, sb.ToString());
                 Process.Start("notepad.exe", "\"" + path + "\"");
@@ -438,13 +543,12 @@ namespace CondorPreFlight
         {
             string exe = settings.InstrumentsExe;
             if (exe.Length == 0 || !File.Exists(exe) || !Running(exe)) return "";
-            try
+            InBackground(delegate { CloseProgram(exe); }, delegate
             {
-                CloseProgram(exe);
-                Launch(exe);
-                return "Instruments restarted.\r\n";
-            }
-            catch (Exception ex) { return "Could not restart the instruments: " + ex.Message + "\r\n"; }
+                try { Launch(exe); }
+                catch (Exception ex) { Say("Could not restart the instruments: " + ex.Message); }
+            });
+            return "Restarting the instruments.\r\n";
         }
 
         // Asks the program to close; if it has not gone after a few seconds, ends it.
@@ -471,9 +575,20 @@ namespace CondorPreFlight
                 return;
             }
             restartArmed = DateTime.MinValue;
-            CloseProgram(settings.CondorExe);
-            CloseProgram(settings.InstrumentsExe);
-            StartSim(true);
+            Say("Restarting the simulator...");
+            string condor = settings.CondorExe, fci = settings.InstrumentsExe;
+            InBackground(delegate { CloseProgram(condor); CloseProgram(fci); }, delegate { StartSim(true); });
+        }
+
+        // Waiting for a program to close can take several seconds. Do the waiting on another
+        // thread so the button keeps answering, then carry on here.
+        private void InBackground(MethodInvoker work, MethodInvoker then)
+        {
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { work(); } catch { }
+                try { BeginInvoke(then); } catch { }
+            });
         }
 
         private void StartSim(bool withCondor)
@@ -621,6 +736,50 @@ namespace CondorPreFlight
             catch (Exception ex) { Say("Could not change start-up setting: " + ex.Message); }
             UpdateAutoLabel();
             Invalidate();
+        }
+    }
+
+    // A small rolling log next to the program, for working out problems after the event.
+    public static class Log
+    {
+        private static readonly object gate = new object();
+        private static string PathName { get { return System.IO.Path.Combine(Settings.BaseDir, "CondorPreFlight-log.txt"); } }
+
+        public static void Write(string line)
+        {
+            try
+            {
+                lock (gate)
+                {
+                    string path = PathName;
+                    FileInfo fi = new FileInfo(path);
+                    if (fi.Exists && fi.Length > 256 * 1024)
+                    {
+                        string old = path + ".old";
+                        if (File.Exists(old)) File.Delete(old);
+                        File.Move(path, old);
+                    }
+                    File.AppendAllText(path, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + line + "\r\n");
+                }
+            }
+            catch { }
+        }
+
+        public static string[] Tail(int n)
+        {
+            try
+            {
+                lock (gate)
+                {
+                    if (!File.Exists(PathName)) return new string[0];
+                    string[] all = File.ReadAllLines(PathName);
+                    int start = Math.Max(0, all.Length - n);
+                    string[] tail = new string[all.Length - start];
+                    Array.Copy(all, start, tail, 0, tail.Length);
+                    return tail;
+                }
+            }
+            catch { return new string[0]; }
         }
     }
 
