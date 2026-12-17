@@ -11,6 +11,7 @@ namespace CondorPreFlight
 {
     // A small always-on-top button in the bottom-right corner of the instrument panel
     // screen. Touching it slides the menu out to the left; touching it again tucks it away.
+    // It also runs the lesson list (LessonScreen) and follows each lesson from start to finish.
     public class MainForm : Form
     {
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -18,6 +19,7 @@ namespace CondorPreFlight
         private static readonly Color Plain = Color.FromArgb(50, 62, 75);
         private static readonly Color Go = Color.FromArgb(40, 150, 90);
         private static readonly Color Warn = Color.FromArgb(190, 120, 20);
+        private static readonly Color Stop = Color.FromArgb(185, 55, 50);
 
         [DllImport("user32.dll")]
         private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
@@ -32,8 +34,19 @@ namespace CondorPreFlight
         private List<Item> items;                      // the row currently shown
         private List<Item> mainItems = new List<Item>();
         private List<Item> adminItems = new List<Item>();
-        private Item autoItem;
-        private DateTime restartArmed = DateTime.MinValue;
+        private Item autoItem, endItem, restartItem;
+        private DateTime restartArmed = DateTime.MinValue, endArmed = DateTime.MinValue;
+
+        // Idle = the lesson list (or just the instruments). Menus = Condor is open without a
+        // lesson, because an admin opened it or a lesson could not be started.
+        private enum Sim { Idle, Starting, Flying, Menus, Ending }
+        private Sim sim = Sim.Idle;
+        private LessonScreen lessons = new LessonScreen();
+        private Lesson current;            // the lesson being flown, or last started
+        private bool currentWatch;
+        private volatile bool cancelStart;
+        private int overTicks;
+        private Timer watchTimer = new Timer();
         private bool expanded;
         private bool screensOk;
         private string scaleNote = "";   // non-empty when the screens are at different scales
@@ -79,13 +92,17 @@ namespace CondorPreFlight
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
 
             // Everyday row
-            mainItems.Add(new Item("START\nSIMULATOR", Go, delegate { StartSim(true); }));
-            mainItems.Add(new Item("Instruments\nonly", Plain, delegate { StartSim(false); }));
-            mainItems.Add(new Item("Restart\nsimulator", Plain, delegate { RestartSim(); }));
+            endItem = new Item("", Stop, delegate { EndPressed(); });
+            mainItems.Add(endItem);
+            mainItems.Add(new Item("Instruments\nonly", Plain, delegate { InstrumentsOnly(); }));
+            restartItem = new Item("", Plain, delegate { RestartSim(); });
+            mainItems.Add(restartItem);
             mainItems.Add(new Item("Calibrate\nscreens", Warn, delegate { Calibrate(); }));
             mainItems.Add(new Item("Admin", Plain, delegate { OpenAdmin(); }));
             // Admin row (behind the optional PIN)
             adminItems.Add(new Item("< Back", Plain, delegate { ShowRow(mainItems); }));
+            adminItems.Add(new Item("Edit\nlessons", Go, delegate { EditLessons(); }));
+            adminItems.Add(new Item("Open\nCondor", Plain, delegate { OpenCondor(); }));
             adminItems.Add(new Item("Screen\nlayout", Plain, delegate { EditLayout(); }));
             adminItems.Add(new Item("Undo screen\nchange", Plain, delegate { Undo(); }));
             autoItem = new Item("", Plain, delegate { ToggleAutoStart(); });
@@ -98,6 +115,9 @@ namespace CondorPreFlight
 
             MigrateAutoStart();
             UpdateAutoLabel();
+            UpdateLabels();
+            lessons.Chosen += delegate(Lesson l, bool watch) { StartLesson(l, watch); };
+            lessons.Cancelled += delegate { if (sim == Sim.Starting) EndSim(null); };
             Place();
 
             // Other always-on-top windows (the instruments) can slip above us; climb back up.
@@ -106,9 +126,11 @@ namespace CondorPreFlight
             topTimer.Start();
             frontTimer.Interval = 500;
             frontTimer.Tick += delegate { FrontTick(); };
+            watchTimer.Interval = 1000;
+            watchTimer.Tick += delegate { WatchSim(); };
             SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
             FormClosed += delegate { SystemEvents.DisplaySettingsChanged -= OnDisplayChanged; };
-            Shown += delegate { Log.Write("Panel started"); StartWatchdog(); FirstRunPaths(); CheckScreens(true); Place(); MaybeAutoStart(); };
+            Shown += delegate { Log.Write("Panel started"); StartWatchdog(); FirstRunPaths(); CheckScreens(true); Begin(); };
         }
 
         // Never take the keyboard away from Condor when touched, and stay out of Alt+Tab.
@@ -122,6 +144,8 @@ namespace CondorPreFlight
         {
             if (!IsHandleCreated) return;
             if (Visible) SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+            // The lesson screen goes directly underneath us, above everything else.
+            if (Visible && lessons.Visible) SetWindowPos(lessons.Handle, Handle, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
             // While one of our boxes (PIN pad, layout) is open the button is switched off,
             // so that box must never end up hidden behind Condor.
             Form[] open = new Form[Application.OpenForms.Count];
@@ -215,24 +239,28 @@ namespace CondorPreFlight
 
         // ---- overlay layout and drawing ------------------------------------
 
-        private Rectangle AnchorArea()
+        private Rectangle AnchorArea() { return PanelScreen().WorkingArea; }
+
+        private Screen PanelScreen()
         {
             try
             {
                 DisplayInfo[] surround; DisplayInfo panel; string reason;
                 if (Calibration.TryResolve(settings, Displays.GetAll(), out surround, out panel, out reason))
                     foreach (Screen sc in Screen.AllScreens)
-                        if (sc.DeviceName.StartsWith(panel.DeviceName, StringComparison.OrdinalIgnoreCase)) return sc.WorkingArea;
+                        if (sc.DeviceName.StartsWith(panel.DeviceName, StringComparison.OrdinalIgnoreCase)) return sc;
             }
             catch { }
-            return Screen.PrimaryScreen.WorkingArea;
+            return Screen.PrimaryScreen;
         }
 
         private void Place()
         {
-            Rectangle a = AnchorArea();
+            Screen screen = PanelScreen();
+            Rectangle a = screen.WorkingArea;
             S = Math.Max(56, a.Height / 11);
             int margin = S / 6;
+            lessons.Arrange(screen.Bounds, a.Bottom - margin - S);
             if (!expanded)
             {
                 statusH = 0;
@@ -264,6 +292,8 @@ namespace CondorPreFlight
                 centre.Alignment = StringAlignment.Center; centre.LineAlignment = StringAlignment.Center;
                 if (expanded)
                 {
+                    // A lighter card, so the menu stands out from the lesson screen behind it.
+                    using (Brush card = new SolidBrush(Color.FromArgb(38, 50, 63))) g.FillRectangle(card, 0, 0, ClientSize.Width, ClientSize.Height);
                     if (statusH > 0)
                         using (Font f = new Font("Segoe UI", S * 0.21f, FontStyle.Regular, GraphicsUnit.Pixel))
                             g.DrawString(statusText, f, white, new Rectangle(8, 4, ClientSize.Width - 16, statusH - 6));
@@ -309,6 +339,179 @@ namespace CondorPreFlight
         private void Say(string text) { statusText = text; expanded = true; Place(); }
         // Keeps the message for when the menu is next opened, without popping it open.
         private void Note(string text) { statusText = text; Place(); }
+
+        // ---- lessons -------------------------------------------------------
+
+        private void Begin()
+        {
+            if (CondorRunning()) { sim = Sim.Menus; overTicks = 0; watchTimer.Start(); UpdateLabels(); Place(); return; }
+            LessonStore.ClearBorrowed(settings.CondorExe);
+            LessonStore.PutOwnPlanBack();
+            ShowLessons();
+        }
+
+        private void ShowLessons()
+        {
+            lessons.SetLessons(LessonStore.Load(settings.CondorExe));
+            lessons.SetWarning(screensOk && scaleNote.Length == 0 ? "" : "The screens need attention. Touch the round button to see why.");
+            lessons.ShowList();
+            ShowLessonScreen();
+        }
+
+        private void ShowLessonScreen()
+        {
+            if (!lessons.Visible) lessons.Show();
+            UpdateLabels();
+            Place();
+        }
+
+        // The first two labels follow what is going on.
+        private void UpdateLabels()
+        {
+            bool list = sim == Sim.Idle && !lessons.Visible;
+            endItem.Label = list ? "LESSON\nLIST" : sim == Sim.Menus ? "CLOSE\nCONDOR" : "END\nLESSON";
+            endItem.Color = list ? Go : sim == Sim.Idle ? Plain : Stop;
+            restartItem.Label = current != null && (sim == Sim.Starting || sim == Sim.Flying) ? "Restart\nlesson" : "Restart\nsimulator";
+            Invalidate();
+        }
+
+        private void StartLesson(Lesson lesson, bool watch)
+        {
+            if (sim != Sim.Idle) return;
+            string exe = settings.CondorExe;
+            if (exe.Length == 0 || !File.Exists(exe)) { Say("Condor.exe is not set. Use Admin > Settings file."); return; }
+            CheckScreens(true);
+            if (!screensOk) { ShowLessons(); return; }
+            current = lesson; currentWatch = watch;
+            cancelStart = false;
+            sim = Sim.Starting;
+            expanded = false; statusText = scaleNote; items = mainItems;
+            Log.Write("Starting lesson: " + lesson.Group + " / " + lesson.Title + (watch ? " (watch)" : ""));
+            lessons.ShowBusy(lesson, lesson.Title, "Starting the simulator",
+                watch ? "Sit back and watch. The instructor's notes appear at the top of the view."
+                      : "When you are ready to take off, press Esc and choose \"Ready for takeoff\".", true);
+            ShowLessonScreen();
+            topTimer.Interval = 250;   // stay above windows that pop up while things start
+            try { string fci = settings.InstrumentsExe; if (fci.Length > 0 && File.Exists(fci) && !Running(fci)) Launch(fci); }
+            catch (Exception ex) { Log.Write("Could not start the instruments: " + ex.Message); }
+
+            Settings use = settings;
+            string error = null; bool stopped = false;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    CondorControl.RunLesson(use, lesson, watch, delegate { return cancelStart; },
+                        delegate(string line) { try { BeginInvoke((MethodInvoker)delegate { if (sim == Sim.Starting) lessons.SetBusyLine(line); }); } catch { } });
+                }
+                catch (OperationCanceledException) { stopped = true; }
+                catch (Exception ex) { error = ex.Message; }
+                try { BeginInvoke((MethodInvoker)delegate { LessonStarted(error, stopped); }); } catch { }
+            });
+        }
+
+        private void LessonStarted(string error, bool stopped)
+        {
+            topTimer.Interval = 1000;
+            if (stopped || sim != Sim.Starting) return;   // being ended already
+            overTicks = 0;
+            if (error == null)
+            {
+                Log.Write("Lesson running");
+                sim = Sim.Flying;
+                lessons.Hide();
+                CondorControl.Focus(CondorControl.FlightWindow(settings.CondorExe));
+                UpdateLabels(); Place();
+                watchTimer.Start();
+                return;
+            }
+            Log.Write("Lesson did not start: " + error);
+            if (!CondorRunning()) { sim = Sim.Idle; ShowLessons(); Say("The lesson could not be started.\r\n" + error); return; }
+            // Leave Condor open where it stopped, so someone can see what it wants.
+            sim = Sim.Menus;
+            lessons.Hide();
+            UpdateLabels();
+            watchTimer.Start();
+            BringCondorForward();
+            Say("The lesson could not be started automatically. " + error + "\r\nCondor has been left open. Touch \"CLOSE CONDOR\" to go back to the lessons.");
+        }
+
+        // Once a second while Condor is open: when a lesson's flight is over, however it was
+        // ended, tidy up and go back to the list.
+        private void WatchSim()
+        {
+            if (sim != Sim.Flying && sim != Sim.Menus) { watchTimer.Stop(); return; }
+            CondorPlace p = CondorControl.Where(settings.CondorExe);
+            bool over = p == CondorPlace.NotRunning || (sim == Sim.Flying && (p == CondorPlace.Debrief || p == CondorPlace.Menu));
+            overTicks = over ? overTicks + 1 : 0;
+            if (overTicks >= 3) { Log.Write("Flight over (" + p + ")"); EndSim(null); }
+        }
+
+        // Two touches needed, so a stray tap cannot end someone's flight.
+        private void EndPressed()
+        {
+            if (sim == Sim.Ending) return;
+            if (sim == Sim.Idle)
+            {
+                if (lessons.Visible) { Say("No lesson is running. Touch one on the list to start."); return; }
+                EndSim(null);   // just the instruments were open
+                return;
+            }
+            if (sim != Sim.Starting && (DateTime.Now - endArmed).TotalSeconds > 8)
+            {
+                endArmed = DateTime.Now; restartArmed = DateTime.MinValue;
+                Say(sim == Sim.Menus ? "This closes Condor and goes back to the lesson list.\r\nTouch \"CLOSE CONDOR\" again to go ahead."
+                                     : "This ends the flight and closes the simulator.\r\nTouch \"END LESSON\" again to go ahead.");
+                return;
+            }
+            EndSim(null);
+        }
+
+        // Closes Condor and the instruments, then shows the list (or does what comes next).
+        private void EndSim(MethodInvoker next)
+        {
+            if (sim == Sim.Ending) return;
+            bool flying = sim == Sim.Flying;
+            endArmed = restartArmed = DateTime.MinValue;
+            cancelStart = true;
+            sim = Sim.Ending;
+            watchTimer.Stop(); frontTimer.Stop();
+            statusText = ""; expanded = false; items = mainItems;
+            lessons.ShowBusy(flying ? current : null, flying ? "Ending the lesson" : "One moment", "Closing the simulator", "", false);
+            ShowLessonScreen();
+            string condor = settings.CondorExe, fci = settings.InstrumentsExe;
+            InBackground(delegate
+            {
+                CondorControl.Close(condor);
+                CloseProgram(fci);
+                LessonStore.ClearBorrowed(condor);
+                LessonStore.PutOwnPlanBack();
+            }, delegate
+            {
+                Log.Write("Simulator closed");
+                sim = Sim.Idle;
+                if (next != null) next(); else { current = null; CheckScreens(true); ShowLessons(); }
+            });
+        }
+
+        private void InstrumentsOnly()
+        {
+            if (sim == Sim.Idle) StartSim(false);
+            else Say("The instruments are already part of the running simulator.");
+        }
+
+        // For setting Condor up, and for making the flight plans that club lessons are built from.
+        private void OpenCondor()
+        {
+            if (sim != Sim.Idle) { Say("Condor is already open."); return; }
+            StartSim(true);
+        }
+
+        private void EditLessons()
+        {
+            using (LessonListDialog d = new LessonListDialog(settings, AnchorArea())) d.ShowDialog(this);
+            if (sim == Sim.Idle && lessons.Visible) ShowLessons();
+        }
 
         // ---- menus ---------------------------------------------------------
 
@@ -386,6 +589,9 @@ namespace CondorPreFlight
                 sb.AppendLine();
                 sb.AppendLine("CONDOR  exe: " + settings.CondorExe + "   running: " + CondorRunning());
                 sb.AppendLine("  pilots folder: " + settings.CondorPilotsDir);
+                string pilot = CondorControl.PilotDir(settings);
+                sb.AppendLine("  current pilot: " + (pilot == null ? "(not known)" : Path.GetFileName(pilot)) + "   state: " + sim + " / " + CondorControl.Where(settings.CondorExe));
+                sb.AppendLine("  lessons listed: " + LessonStore.Load(settings.CondorExe).Count + ", of which added by the club: " + LessonStore.LoadClub().Count);
                 foreach (string f in Configurator.CondorSetupFiles(settings))
                 {
                     IniFile ini = IniFile.Load(f);
@@ -492,9 +698,10 @@ namespace CondorPreFlight
                 return;
             }
             CalibrationWizard w = new CalibrationWizard(displays, settings.Layout);
-            Hide();   // the wizard covers every screen; keep the button out of its way
+            bool list = lessons.Visible;
+            Hide(); lessons.Hide();   // the wizard covers every screen; keep out of its way
             bool ok;
-            try { ok = w.Run(); } finally { Show(); }
+            try { ok = w.Run(); } finally { Show(); if (list) ShowLessonScreen(); }
             if (!ok) { Say("Calibration cancelled. Nothing was changed."); return; }
             try
             {
@@ -503,6 +710,7 @@ namespace CondorPreFlight
                 ApplyResult r = Configurator.Apply(settings, w.Surround, w.Panel);
                 screensOk = true;
                 scaleNote = ScaleWarning(w.Surround, w.Panel);
+                if (list) ShowLessons();
                 Say(scaleNote + "Calibration saved.\r\n" + primaryNote + RestartInstrumentsIfRunning() + r.Summary());
             }
             catch (Exception ex) { Say("Calibration could not be saved: " + ex.Message); }
@@ -565,19 +773,20 @@ namespace CondorPreFlight
             }
         }
 
-        // Two touches needed, so a stray tap cannot end someone's flight.
         private void RestartSim()
         {
+            if (sim == Sim.Ending) return;
+            if (sim == Sim.Idle) { Say("The simulator is not running. Touch a lesson on the list to start."); return; }
+            bool again = current != null && sim != Sim.Menus;
             if ((DateTime.Now - restartArmed).TotalSeconds > 8)
             {
-                restartArmed = DateTime.Now;
-                Say("This closes Condor and the instruments, then starts them again.\r\nTouch \"Restart simulator\" again to go ahead.");
+                restartArmed = DateTime.Now; endArmed = DateTime.MinValue;
+                Say("This closes the simulator, then starts " + (again ? "this lesson" : "Condor") + " again from the beginning.\r\nTouch \"" + restartItem.Label.Replace("\n", " ") + "\" again to go ahead.");
                 return;
             }
-            restartArmed = DateTime.MinValue;
-            Say("Restarting the simulator...");
-            string condor = settings.CondorExe, fci = settings.InstrumentsExe;
-            InBackground(delegate { CloseProgram(condor); CloseProgram(fci); }, delegate { StartSim(true); });
+            Lesson lesson = current; bool watch = currentWatch;
+            if (again) EndSim(delegate { StartLesson(lesson, watch); });
+            else EndSim(delegate { StartSim(true); });
         }
 
         // Waiting for a program to close can take several seconds. Do the waiting on another
@@ -591,10 +800,11 @@ namespace CondorPreFlight
             });
         }
 
+        // Opens the instruments, and Condor at its own menu if asked, without a lesson.
         private void StartSim(bool withCondor)
         {
             CheckScreens(true);
-            if (!screensOk) return;
+            if (!screensOk) { if (!lessons.Visible || lessons.Busy) ShowLessons(); return; }
             try
             {
                 string fci = settings.InstrumentsExe, condor = settings.CondorExe;
@@ -606,6 +816,11 @@ namespace CondorPreFlight
                     if (condor.Length > 0 && File.Exists(condor)) { if (!Running(condor)) { Launch(condor); done.Add("Condor"); } BringCondorForward(); }
                     else { Say("Condor.exe is not set. Press \"Settings file\"."); return; }
                 }
+                lessons.Hide();
+                current = null;
+                if (withCondor) { sim = Sim.Menus; overTicks = -20; watchTimer.Start(); }   // Condor takes a moment to appear
+                UpdateLabels();
+                items = mainItems;
                 // Tuck the menu away so it is not sitting over the instruments.
                 statusText = scaleNote + (done.Count > 0 ? "Started " + string.Join(" and ", done.ToArray()) + "." : "Already running.");
                 expanded = false;
@@ -658,15 +873,11 @@ namespace CondorPreFlight
             catch { }
         }
 
-        private void MaybeAutoStart()
-        {
-            if (screensOk && settings.GetInt("Startup", "AutoStartSim", 0) == 1) StartSim(true);
-        }
-
         // ---- setup ---------------------------------------------------------
 
         private void FirstRunPaths()
         {
+            if (settings.CondorExe.Length == 0 && CondorControl.InstalledExe().Length > 0) settings.Set("Paths", "CondorExe", CondorControl.InstalledExe());
             if (settings.CondorExe.Length == 0 && File.Exists(@"C:\Condor3\Condor.exe")) settings.Set("Paths", "CondorExe", @"C:\Condor3\Condor.exe");
             if (settings.CondorExe.Length > 0 && settings.InstrumentsExe.Length > 0 && settings.InstrumentsIni.Length > 0) return;
             if (MessageBox.Show(this, "First-time setup: show Condor PreFlight where Condor and the instruments are installed?", Text, MessageBoxButtons.YesNo) != DialogResult.Yes) return;
@@ -696,7 +907,7 @@ namespace CondorPreFlight
                 Process p = Process.Start("notepad.exe", "\"" + settings.Ini.Path + "\"");
                 Say("Save and close Notepad to use the new settings.");
                 p.EnableRaisingEvents = true;
-                p.Exited += delegate { try { BeginInvoke((MethodInvoker)delegate { settings = Settings.Load(); CheckScreens(false); }); } catch { } };
+                p.Exited += delegate { try { BeginInvoke((MethodInvoker)delegate { settings = Settings.Load(); CheckScreens(false); if (sim == Sim.Idle && lessons.Visible) ShowLessons(); }); } catch { } };
             }
             catch (Exception ex) { Say("Could not open settings: " + ex.Message); }
         }
@@ -790,7 +1001,14 @@ namespace CondorPreFlight
         {
             if (args.Length > 0 && string.Equals(args[0], "--demo", StringComparison.OrdinalIgnoreCase))
             {
-                // "--demo 5" previews a plain row of 5; "--demo" alone uses the saved layout.
+                // "--demo lessons" previews the lesson list; "--demo 5" a plain row of 5; "--demo" alone uses the saved layout.
+                if (args.Length > 1 && string.Equals(args[1], "lessons", StringComparison.OrdinalIgnoreCase))
+                {
+                    Displays.MakeDpiAware();
+                    Application.EnableVisualStyles();
+                    Demo.RunLessons();
+                    return;
+                }
                 int n;
                 ScreenLayout layout = (args.Length > 1 && int.TryParse(args[1], out n)) ? ScreenLayout.Default(n) : Settings.Load().Layout;
                 Displays.MakeDpiAware();

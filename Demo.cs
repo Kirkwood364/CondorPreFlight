@@ -9,6 +9,24 @@ namespace CondorPreFlight
     // is drawn as a tile, laid out as it is in the cockpit. Nothing is saved.
     public static class Demo
     {
+        // Preview of the lesson list on the main monitor. Condor is not started.
+        public static void RunLessons()
+        {
+            Settings s = Settings.Load();
+            string exe = s.CondorExe.Length > 0 ? s.CondorExe : CondorControl.InstalledExe();
+            using (LessonScreen screen = new LessonScreen())
+            {
+                Rectangle b = Screen.PrimaryScreen.Bounds, a = Screen.PrimaryScreen.WorkingArea;
+                screen.Arrange(b, a.Bottom - a.Height / 11 - a.Height / 66);
+                screen.SetLessons(LessonStore.Load(exe));
+                screen.Chosen += delegate(Lesson l, bool watch)
+                {
+                    if (MessageBox.Show(screen, (watch ? "WATCH" : "FLY") + ": " + l.Title + "\r\n\r\nPreview only, so Condor is not started.\r\nKeep looking at the preview?", "Condor PreFlight preview", MessageBoxButtons.YesNo) == DialogResult.No) screen.Close();
+                };
+                Application.Run(screen);
+            }
+        }
+
         public static void Run(ScreenLayout layout)
         {
             int n = layout.ViewCount;

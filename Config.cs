@@ -140,9 +140,7 @@ NumberOffset=0
 Mode=
 
 [Startup]
-; 1 = start Condor and the instruments automatically when the panel opens and screens check out
-AutoStartSim=0
-; 1 = keep Condor's menu above the instruments window, 0 = only give it the keyboard
+; For Admin > Open Condor: 1 = keep Condor's menu above the instruments window, 0 = only give it the keyboard
 CondorOnTop=1
 
 [Admin]

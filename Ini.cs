@@ -40,6 +40,15 @@ namespace CondorPreFlight
             return f;
         }
 
+        // An empty file that can hold any language's letters.
+        public static IniFile NewUtf8(string path)
+        {
+            IniFile f = new IniFile();
+            f.Path = path;
+            f.enc = new UTF8Encoding(false); f.bom = true;
+            return f;
+        }
+
         public void Save()
         {
             string text = string.Join(newline, lines.ToArray());

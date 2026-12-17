@@ -7,16 +7,40 @@ Install
   4. Press "Calibrate screens" once
   5. Open Admin and press "Start with Windows" so it reads ON
 
-Using it
-  It sits as a round button in the bottom-right corner of the instrument panel screen,
-  always on top. Touch it to slide the menu out; touch it again to tuck it away.
+Flying a lesson
+  The lesson list fills the instrument panel screen. Pick a group along the top, then touch
+  FLY to fly the lesson yourself, or WATCH to see the instructor's demonstration first.
+  Condor opens, loads the lesson and starts it; nobody needs to use Condor's own menus.
+  To take off, press Esc and choose "Ready for takeoff".
+  The list comes back when the flight ends.
+
+The round button
+  It sits in the bottom-right corner of the instrument panel screen, always on top.
+  Touch it to slide the menu out; touch it again to tuck it away.
   Green = screens OK. Amber = needs attention (open the menu to read why).
   For the button to show over the instruments, set Mode=2 in the instruments .ini
   (or Mode=2 under [Instruments] in CondorPreFlight.ini).
 
-  Everyday buttons: Start simulator, Instruments only, Restart simulator, Calibrate screens.
-  Admin holds the rest: Screen layout, Undo screen change, Start with Windows, Set PIN,
-  Settings file, Exit. Set a PIN there to stop it being opened by accident.
+  End lesson          saves the flight, closes Condor and the instruments, and goes back to
+                      the list. Touch it twice, so a stray tap cannot end a flight.
+  Instruments only    opens just the instruments. "Lesson list" then takes you back.
+  Restart lesson      starts the same lesson again from the beginning. Also needs two touches.
+  Calibrate screens   see below.
+  Admin               Edit lessons, Open Condor, Screen layout, Undo screen change, Start with
+                      Windows, Screen report, Set PIN, Settings file, Exit.
+                      Set a PIN to stop it being opened by accident.
+
+Adding your own lessons
+  1. Admin > Open Condor. Choose FREE FLIGHT and set up the flight: scenery, airfield, launch,
+     weather and glider. Press Save in Condor's planner and give it a name.
+  2. Round button > Close Condor.
+  3. Admin > Edit lessons > Add. Choose the flight plan you saved, then give the lesson a name,
+     group, description and picture.
+  Lessons in a group are listed by name. Start the names with 1, 2, 3... to set the order.
+  A new group name makes a new group along the top.
+  Recorded lessons (.rpy files) can be added the same way and get a WATCH button too.
+  The lessons are kept in the Lessons folder next to the program. Copy that folder to back
+  them up or move them to another PC.
 
 Calibration
   Every screen shows its number and a picture of the screen layout.
@@ -30,7 +54,10 @@ What it changes
   Instruments:  [Window] Monitor
   Windows:      the instrument panel is made the main display (MakePanelPrimary in the
                 settings file turns this off)
-  Every change is backed up in the Backups folder. "Undo last screen change" puts it back.
+  Lessons:      a lesson made from a flight plan borrows the pilot's current Flightplan.fpl, and
+                puts their own back afterwards. A recorded lesson is copied into Condor's
+                FlightSchool\Basic folder while it is in use, then removed.
+  Every screen change is backed up in the Backups folder. "Undo last screen change" puts it back.
 
 Settings live in CondorPreFlight.ini next to the program (created on first run).
 
@@ -40,6 +67,7 @@ Different screen arrangement
   The calibration picture then matches the room. Calibrate again after changing it.
 
 Preview without the simulator
+  To see the lesson list on one monitor, without starting Condor: CondorPreFlight.exe --demo lessons
   Double-click demo.bat to try the calibration wizard on one monitor.
   The sim screens are drawn as tiles in the saved layout. Nothing is saved.
   For a different number of outside-view screens: CondorPreFlight.exe --demo 5
