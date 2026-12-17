@@ -17,10 +17,11 @@ A touch-screen front end and screen calibrator for a gliding club's Condor 3 sim
 - `Condor.cs`: finds Condor's windows, presses its buttons, runs a lesson from start to flight, and closes Condor cleanly.
 - `Lessons.cs`: the lesson list (Condor's own plus the club's `Lessons` folder), and friendlier names for Condor's lessons.
 - `LessonScreen.cs`: the full-screen list and loading page, and the drawn icons.
-- `LessonDialogs.cs`: Admin > Edit lessons.
+- `LessonDialogs.cs`: Admin > Add / edit lessons.
 - `Config.cs`: settings (`CondorPreFlight.ini`, created next to the exe), `ScreenLayout`, and writing Condor and instruments configs with a backup each time.
 - `Displays.cs`: display enumeration, hardware IDs, scale, setting the main display, and resolving a saved calibration.
 - `Wizard.cs`: the tap-the-numbers calibration wizard, shown on every display.
+- `reset-pin.bat`: for a forgotten Admin PIN (`--reset-pin`).
 - `Dialogs.cs`: the PIN pad and the screen layout grid editor.
 - `Ini.cs`: an INI editor that keeps the lines it doesn't change.
 

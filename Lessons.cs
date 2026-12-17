@@ -8,8 +8,8 @@ namespace CondorPreFlight
 {
     public enum LessonKind
     {
-        Condor,     // came with Condor, in its FlightSchool folder
-        Recorded,   // added by the club from a Condor replay (.rpy)
+        Condor,     // in one of the groups Condor came with, in its FlightSchool folder
+        Recorded,   // a Condor replay (.rpy) added by the club
         Plan        // added by the club from a Condor flight plan (.fpl)
     }
 
@@ -101,7 +101,10 @@ namespace CondorPreFlight
         private static Lesson FromCondor(string file, string group)
         {
             Lesson l = new Lesson();
-            l.Kind = LessonKind.Condor; l.File = file; l.Group = group;
+            // Condor only opens the groups it came with. Recordings in any other folder here
+            // are handed to it the same way as the club's own.
+            bool its = Array.Exists(GroupOrder, delegate(string g) { return string.Equals(g, group, StringComparison.OrdinalIgnoreCase); });
+            l.Kind = its ? LessonKind.Condor : LessonKind.Recorded; l.File = file; l.Group = group;
             string bare = Regex.Replace(Path.GetFileNameWithoutExtension(file), @"^\s*\d+[\s._-]*", "");
             l.Title = bare;
             foreach (string[] k in Known)

@@ -6,7 +6,7 @@ using System.Windows.Forms;
 
 namespace CondorPreFlight
 {
-    // Admin > Edit lessons: the club's own lessons, with Add / Change / Remove.
+    // Admin > Add / edit lessons: the club's own lessons, with Add / Change / Remove.
     public class LessonListDialog : Form
     {
         private Settings settings;

@@ -34,7 +34,7 @@ namespace CondorPreFlight
         private List<Item> items;                      // the row currently shown
         private List<Item> mainItems = new List<Item>();
         private List<Item> adminItems = new List<Item>();
-        private Item autoItem, endItem, restartItem;
+        private Item autoItem, endItem;
         private DateTime restartArmed = DateTime.MinValue, endArmed = DateTime.MinValue;
 
         // Idle = the lesson list (or just the instruments). Menus = Condor is open without a
@@ -95,13 +95,12 @@ namespace CondorPreFlight
             endItem = new Item("", Stop, delegate { EndPressed(); });
             mainItems.Add(endItem);
             mainItems.Add(new Item("Instruments\nonly", Plain, delegate { InstrumentsOnly(); }));
-            restartItem = new Item("", Plain, delegate { RestartSim(); });
-            mainItems.Add(restartItem);
+            mainItems.Add(new Item("Restart\nlesson", Plain, delegate { RestartLesson(); }));
             mainItems.Add(new Item("Calibrate\nscreens", Warn, delegate { Calibrate(); }));
             mainItems.Add(new Item("Admin", Plain, delegate { OpenAdmin(); }));
             // Admin row (behind the optional PIN)
             adminItems.Add(new Item("< Back", Plain, delegate { ShowRow(mainItems); }));
-            adminItems.Add(new Item("Edit\nlessons", Go, delegate { EditLessons(); }));
+            adminItems.Add(new Item("Add / edit\nlessons", Go, delegate { EditLessons(); }));
             adminItems.Add(new Item("Open\nCondor", Plain, delegate { OpenCondor(); }));
             adminItems.Add(new Item("Screen\nlayout", Plain, delegate { EditLayout(); }));
             adminItems.Add(new Item("Undo screen\nchange", Plain, delegate { Undo(); }));
@@ -365,13 +364,12 @@ namespace CondorPreFlight
             Place();
         }
 
-        // The first two labels follow what is going on.
+        // The first button follows what is going on.
         private void UpdateLabels()
         {
             bool list = sim == Sim.Idle && !lessons.Visible;
             endItem.Label = list ? "LESSON\nLIST" : sim == Sim.Menus ? "CLOSE\nCONDOR" : "END\nLESSON";
             endItem.Color = list ? Go : sim == Sim.Idle ? Plain : Stop;
-            restartItem.Label = current != null && (sim == Sim.Starting || sim == Sim.Flying) ? "Restart\nlesson" : "Restart\nsimulator";
             Invalidate();
         }
 
@@ -773,20 +771,20 @@ namespace CondorPreFlight
             }
         }
 
-        private void RestartSim()
+        // Also tries again after a lesson that could not be started.
+        private void RestartLesson()
         {
             if (sim == Sim.Ending) return;
-            if (sim == Sim.Idle) { Say("The simulator is not running. Touch a lesson on the list to start."); return; }
-            bool again = current != null && sim != Sim.Menus;
+            if (sim == Sim.Idle) { Say("No lesson is running. Touch one on the list to start."); return; }
+            if (current == null) { Say("Condor was opened without a lesson, so there is nothing to restart."); return; }
             if ((DateTime.Now - restartArmed).TotalSeconds > 8)
             {
                 restartArmed = DateTime.Now; endArmed = DateTime.MinValue;
-                Say("This closes the simulator, then starts " + (again ? "this lesson" : "Condor") + " again from the beginning.\r\nTouch \"" + restartItem.Label.Replace("\n", " ") + "\" again to go ahead.");
+                Say("This closes the simulator, then starts this lesson again from the beginning.\r\nTouch \"Restart lesson\" again to go ahead.");
                 return;
             }
             Lesson lesson = current; bool watch = currentWatch;
-            if (again) EndSim(delegate { StartLesson(lesson, watch); });
-            else EndSim(delegate { StartSim(true); });
+            EndSim(delegate { StartLesson(lesson, watch); });
         }
 
         // Waiting for a program to close can take several seconds. Do the waiting on another
@@ -1014,6 +1012,13 @@ namespace CondorPreFlight
                 Displays.MakeDpiAware();
                 Application.EnableVisualStyles();
                 Demo.Run(layout);
+                return;
+            }
+            // For a forgotten PIN (reset-pin.bat). The PIN only guards against accidents, and it
+            // can be read in the settings file anyway.
+            if (args.Length > 0 && string.Equals(args[0], "--reset-pin", StringComparison.OrdinalIgnoreCase))
+            {
+                Settings.Load().Set("Admin", "Pin", "");
                 return;
             }
             bool first;

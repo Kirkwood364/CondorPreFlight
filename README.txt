@@ -26,19 +26,22 @@ The round button
   Instruments only    opens just the instruments. "Lesson list" then takes you back.
   Restart lesson      starts the same lesson again from the beginning. Also needs two touches.
   Calibrate screens   see below.
-  Admin               Edit lessons, Open Condor, Screen layout, Undo screen change, Start with
+  Admin               Add / edit lessons, Open Condor, Screen layout, Undo screen change, Start with
                       Windows, Screen report, Set PIN, Settings file, Exit.
                       Set a PIN to stop it being opened by accident.
+                      Forgotten it? Double-click reset-pin.bat, which removes it.
 
 Adding your own lessons
   1. Admin > Open Condor. Choose FREE FLIGHT and set up the flight: scenery, airfield, launch,
      weather and glider. Press Save in Condor's planner and give it a name.
   2. Round button > Close Condor.
-  3. Admin > Edit lessons > Add. Choose the flight plan you saved, then give the lesson a name,
+  3. Admin > Add / edit lessons > Add. Choose the flight plan you saved, then give the lesson a name,
      group, description and picture.
   Lessons in a group are listed by name. Start the names with 1, 2, 3... to set the order.
   A new group name makes a new group along the top.
   Recorded lessons (.rpy files) can be added the same way and get a WATCH button too.
+  There is no need to change Condor's FlightSchool folder. Any .rpy files put there do show
+  in the list, but without a description or picture.
   The lessons are kept in the Lessons folder next to the program. Copy that folder to back
   them up or move them to another PC.
 
